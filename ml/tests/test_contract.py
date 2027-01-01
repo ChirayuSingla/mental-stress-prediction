@@ -44,7 +44,7 @@ def test_imputer_is_fit_only_on_training_values():
 
 def test_model_checksum_mismatch_is_rejected(tmp_path):
     (tmp_path / "stress_model.joblib").write_bytes(b"invalid model")
-    meta = {"task": "regression", "data_mode": "REAL_SWELL", "schema_version": 3,
+    meta = {"task": "regression", "model": "fixture", "data_mode": "REAL_SWELL", "schema_version": 3,
             "feature_columns": SWELL_ALL, "model_sha256": "wrong"}
     (tmp_path / "model_meta.json").write_text(json.dumps(meta))
     with pytest.raises(ValueError, match="checksum"):
@@ -81,8 +81,12 @@ def test_missing_model_returns_503(tmp_path, monkeypatch):
     import api.server as server
     monkeypatch.setattr(server, "MODEL_DIR", tmp_path)
     with TestClient(app) as client:
-        assert not client.get("/health").json()["model_loaded"]
-        assert client.post("/predict", json={"features": {}}).status_code == 503
+        health = client.get("/health").json()
+        assert not health["model_loaded"]
+        assert health["load_error"] == "FileNotFoundError"
+        response = client.post("/predict", json={"features": {}})
+        assert response.status_code == 503
+        assert str(tmp_path) not in response.text
 
 def test_reordered_feature_metadata_is_rejected(trained_artifacts):
     _, folder, meta = trained_artifacts
@@ -98,6 +102,16 @@ def test_corrupt_model_with_matching_hash_is_unavailable(trained_artifacts):
     path = folder / "stress_model.joblib"
     path.write_bytes(b"not a serialized model")
     meta["model_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    (folder / "model_meta.json").write_text(json.dumps(meta))
+    with TestClient(app) as client:
+        assert client.get("/health").json()["status"] == "degraded"
+        assert client.post("/predict", json={"features": {}}).status_code == 503
+
+
+@pytest.mark.parametrize("kind", [None, "reference_baseline", "unknown"])
+def test_inconsistent_prediction_kind_degrades_readiness(trained_artifacts, kind):
+    _, folder, meta = trained_artifacts
+    meta["prediction_kind"] = kind
     (folder / "model_meta.json").write_text(json.dumps(meta))
     with TestClient(app) as client:
         assert client.get("/health").json()["status"] == "degraded"
@@ -122,4 +136,14 @@ def test_trained_reference_is_explicit_and_has_no_behavioral_factors(trained_art
         assert result["explanation_method"] == "population training-target reference; no behavioral feature attribution"
         assert "not individualized" in result["stress_label"]
         assert result["top_factors"] == []
-        assert result["burnout_risk"] == "Insufficient history"
+        assert result["burnout_risk"] == "Population reference"
+        changed = client.post("/predict", json={
+            "features": X.iloc[-1].to_dict(),
+            "recent_stress_scores": [10, 9, 8],
+        }).json()
+        assert changed["stress_score"] == result["stress_score"]
+        assert changed["burnout_score"] == 0
+    meta["model"] = "DummyMedian"
+    (folder / "model_meta.json").write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="strategy"):
+        load_artifacts(folder)

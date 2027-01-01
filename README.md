@@ -1,112 +1,93 @@
-# Mental stress prediction with SWELL
+# Mental stress prediction with SWELL-KW
 
-A local research application that pairs a JavaFX activity collector with a Python/FastAPI model service. It uses SWELL-KW data to study whether keyboard and mouse activity can estimate the dataset’s 0–10 stress questionnaire score.
+How much can keyboard, mouse and application activity tell us about a person's stress questionnaire rating? This Windows research application collects interaction summaries with consent, records voluntary self-reports and compares offline regression models on SWELL-KW.
 
-> **Research result:** In participant-grouped evaluation, the model selection procedure picked the training-set mean in all five held-out folds. The dashboard labels it as a population reference. It does not infer an individual’s stress from their activity or trigger individual score alerts. See the [validation report](VALIDATION_REPORT.md).
+**The SWELL model returns a population reference of 3.30 out of 10.** All five participant-held-out folds selected the training mean. Changes in the chart reflect measured activity. The Low, Moderate and High buttons save the user’s own rating. Individual prediction from these desktop measurements still needs external validation.
 
-[Set up and launch](#setup-and-launch) · [See validation results](#validation-and-baseline-gap) · [Read data provenance](ml/data/README.md) · [Review consent and storage](#consent-storage-exports-and-safety)
+![JavaFX session with seven synthetic windows and a population reference](docs/session-demo.png)
 
-## Setup and launch
+The screenshot comes from the JavaFX demo using synthetic desktop inputs, the fitted SWELL reference and an in-memory database. The demo advances a simulated minute every three seconds. Session time uses wall time.
 
-The verified environment was Windows x64 with Python 3.10.11, Java 17, Maven 3.9, and JavaFX 21. Check that `java -version` reports Java 17 and `mvn -version` uses the same JDK. Use the pinned Python packages in [ml/requirements-lock.txt](ml/requirements-lock.txt).
+[Start the demo](#run-a-demonstration) · [Train and run the service](#reproduce-the-model) · [Results](#what-the-evaluation-measures) · [Engineering review](docs/engineering-review.md)
 
-### 1. Prepare the research model
+## Run a demonstration
 
-Obtain `Behavioral-features - per minute.xlsx` under the SWELL-KW download agreement. The dataset is kept outside the repository. Edit `$workbook` below to point to your copy, then run from the repository root in PowerShell.
-
-```powershell
-# Create the virtual environment once.
-py -3.10 -m venv ml/.venv
-.\ml\.venv\Scripts\python.exe -m pip install -r ml/requirements-lock.txt
-$workbook = 'C:\path\to\Behavioral-features - per minute.xlsx'
-.\ml\.venv\Scripts\python.exe ml/preprocessing/preprocess_swell.py --input $workbook --save-minutes
-.\ml\.venv\Scripts\python.exe ml/training/train.py
-```
-
-### 2. Start the backend and desktop app
-
-Run `.\scripts\run-backend.ps1` from the repository root. The API listens on `127.0.0.1:8000`. In a second PowerShell window, run the desktop app from the same directory.
+Use Windows x64, JDK 17 and Maven 3.9+ on PATH. Verify the JDK with `java -version` and `mvn -version`. JavaFX 21 comes from Maven. Start PowerShell in the directory containing `java-app`, `ml` and `scripts`.
 
 ```powershell
-.\scripts\run-java.ps1
+mvn -f java-app/pom.xml package
+.\scripts\run-java.ps1 -Demo -Packaged
 ```
 
-Real collection starts after you accept the app’s consent dialog. The first completed interval takes 60 seconds. Empty intervals save measurements without displaying a new score. Pausing discards a partial interval. Resuming starts a fresh one.
-
-The launcher sets a short Windows socket path for the JDK and restores its process environment on exit. If needed, pass `-SocketDirectory` with a short writable directory. For direct launches, run `.\.venv\Scripts\uvicorn.exe api.server:app --host 127.0.0.1 --port 8000` from `ml/` and `mvn clean javafx:run` from `java-app/`. On machines with a JDK loopback socket issue, use the PowerShell launcher to set up the socket directory.
-
-### 3. Reproduce the evaluation
+Demo mode uses a separate synthetic session and bypasses native input hooks. The desktop can save measurements and self-reports while the service is offline. A model result requires a running backend with trained artifacts. For a disposable demo, set the following in the launching PowerShell session before running the script.
 
 ```powershell
-.\ml\.venv\Scripts\python.exe ml/evaluation/run_experiments.py
-.\ml\.venv\Scripts\python.exe -m pytest ml/tests -q
+$env:DB_URL = 'jdbc:h2:mem:demo;MODE=MySQL;DATABASE_TO_LOWER=TRUE'
 ```
 
-The [earlier audit](AUDIT_REPORT.md) documents the previous implementation and its superseded metrics.
+Try **Session → Pause → Resume**, save a self-report, record a break and choose **Reports → Last 7 days**. The report counts sessions by local start date through today. Sessions spanning midnight belong to their start date. Settings offers Delete participant records and Quit. Closing the window can hide it to the tray while monitoring continues.
 
-## Build and test
+## Reproduce the model
 
-From java-app with backend running and SWELL already preprocessed:
+Use Python 3.10 x64 and a locally licensed SWELL-KW interaction workbook with the `SWELLdata` sheet. The fitted pipeline and participant files stay local. The pinned environment includes workbook, research and test packages.
 
-    mvn package "-Dstressml.integration=true" "-Djavafx.ui.tests=true"
+```powershell
+python -m venv ml/.venv
+$py = '.\ml\.venv\Scripts\python.exe'
+& $py -m pip install -r ml/requirements-lock.txt
+& $py -m pip check
+& $py ml/preprocessing/preprocess_swell.py --input 'D:\datasets\SWELL\Behavioral-features - per minute.xlsx'
+& $py ml/training/train.py
+& $py ml/evaluation/run_experiments.py
+.\scripts\run-backend.ps1
+```
 
-Use the same short JVM socket directory when your Windows setup requires it. Tests use an in-memory H2 database, including deletion tests; they never reset the personal database. The flags enable a real Java HTTP prediction and JavaFX dialog/lifecycle tests. Without them those optional integration/UI tests are explicitly skipped.
+Replace the example path with the workbook location. The default input is `ml/data/raw/Behavioral-features - per minute.xlsx`. Training writes a fitted scikit-learn pipeline and schema-3 metadata into `ml/models`. Restart the server after training. Only load locally trusted joblib files. The checksum in the accompanying metadata detects accidental changes when the metadata is trusted.
 
-From the repository root after packaging:
+In another terminal, check readiness and run the desktop. A ready service reports `model_loaded=true` and an ordered list of 15 features. Missing or inconsistent artifacts give degraded health and HTTP 503 on inference. Invalid input gives HTTP 422.
 
-    .\scripts\run-java.ps1 -Packaged
+```powershell
+$health = Invoke-RestMethod http://127.0.0.1:8000/health
+$health | Select-Object status,model_loaded,model,prediction_kind,features_count
+.\scripts\run-java.ps1 -Demo -Packaged
+```
 
-The shaded JAR merges JDBC service providers so H2 and MySQL are both discoverable. Packaging no longer rewrites the tracked dependency-reduced-pom.xml.
+To collect your own measurements, start a new PowerShell session, set a pseudonym and launch the desktop. Consent precedes live collection. The default measurement interval is 60 seconds.
 
-Explicit demonstrations only:
+```powershell
+$env:APP_PARTICIPANT_CODE = 'Study07'
+.\scripts\run-java.ps1 -Packaged
+```
 
-    .\scripts\run-java.ps1 -Demo
-    .\scripts\run-java.ps1 -Demo -Packaged
+The live collector waits for a complete nonempty window. If the model is unavailable, the application stores the measurements, displays the service status and retries on the next eligible window.
 
-These show a synthetic-data banner, do not install real collection hooks and mark generated sessions/predictions as demo. They are never used in SWELL evaluation or real participant history.
+## Architecture
 
-The audit verified fresh installation in a separate virtual environment/source copy, real Excel preprocessing, training and API tests. Nested metrics, feature order and all 75 refit predictions reproduced exactly. A licensed workbook is still an external prerequisite, intentionally absent from Git.
+```mermaid
+flowchart LR
+    W[Local SWELL workbook] --> P[Block aggregation and audit]
+    P --> N[Nested grouped evaluation]
+    N --> R[Full development refit]
+    R --> M[Pipeline and metadata]
+    M --> API[FastAPI on loopback]
+    Consent[Consent] --> Hooks[Native event aggregation]
+    Hooks --> Window[Completed window]
+    Demo[Synthetic generator] --> Window
+    Window --> DB[(H2)]
+    Window --> Mean[Session feature means]
+    Mean -->|15 features| API
+    API -->|Regression result and kind| Java[Java client]
+    Java --> DB
+    DB --> UI[JavaFX history and reports]
+    Window --> Session[Session chart]
+    Java --> Session
+```
 
-## Real SWELL preprocessing
+JavaFX and JNativeHook keep consent, pause controls and aggregate capture in one desktop process. H2 stores measurements, self-reports and the exact inputs used for inference. Python owns the feature order, fold-local transforms and estimator. A local HTTP boundary lets Java record completed windows through a service outage. Partial windows are discarded on pause. A generation counter prevents a stale HTTP response from restoring deleted or paused-session results.
 
-The workbook's SWELLdata sheet contains 3,139 rows, 172 columns and 25 participants. N=1,028, I=996, T=664, R=451 minute records. R has no Stress labels and is excluded from supervised fitting. The 2,688 labeled task minutes aggregate by PP/Blok/Condition to 75 observations: 25 each for N/I/T.
+The desktop submits the running mean of completed windows. Empty windows contribute to this mean and skip inference. The Explanation page compares measurements with a local personal baseline. That comparison is descriptive. Questionnaire ratings, local calibration and three-level self-reports use separate representations. See the [architecture](docs/architecture.md) and [privacy notes](docs/ethics_privacy.md).
 
-Questionnaire scores repeat within each block; minute rows are not independent labeled samples. A block must have one consistent target. The target is renamed stress. Identity, block, experimental condition, demographics, physiological signals, facial features, Kinect and other questionnaire scores are not predictors.
-
-31 task minutes have missing interaction counters. Derived ratios on those minutes are made missing rather than treating cached zeros as measurements. Means use observed minutes within each block; any all-missing aggregated feature is imputed inside each training fold. 61 ErrorKeyRatio values exceed 1, maximum 61. Small denominators explain how these can occur; supplied outliers are retained without arbitrary clipping. Zero-denominator ratios follow the workbook's zero convention.
-
-Preprocessing saves data/processed/swell_aggregated.csv and preprocessing_audit.json with raw/processed SHA-256 hashes. --out names a directory. --save-minutes saves interaction-only minute data. Training rejects duplicate block observations, synthetic markers, relaxation conditions, invalid labels, invalid feature values and provenance mismatches. Missing paths fail rather than silently substituting data.
-
-## Validation and baseline gap
-
-Final internal estimates use five outer GroupKFold splits by participant and four inner GroupKFold splits on each outer training set. Each outer fold contains 60 observations/20 participants for training and 15 observations/5 participants for testing.
-
-Inside each inner fold, the pipeline fits median imputation, optional log1p transformation, scaling and the regressor. Candidates are mean/median baselines, regularized Ridge, log-Ridge, log-SVR and two Random Forest complexities. The inner rule prefers a baseline when it lies within one standard error of the best inner MAE. Neither outer targets nor outer preprocessing distributions select the model. A test perturbs outer targets and verifies unchanged inner selection and held-out predictions.
-
-| Procedure / fixed comparator | MAE | RMSE | R² |
-|---|---:|---:|---:|
-| Nested conservative selection | 1.8772 | 2.2850 | -0.0539 |
-| Training-fold mean | 1.8772 | 2.2850 | -0.0539 |
-| Training-fold median | 1.8693 | 2.3811 | -0.1443 |
-| Previous RF configuration, reliable desktop subset | 2.1123 | 2.5614 | -0.3242 |
-
-The mean reference was selected in all five outer folds and for the full-data refit. The median has slightly lower MAE in this comparison; the prespecified conservative preference favors the mean when inner differences are within uncertainty. This is not evidence of a useful behavioral predictor.
-
-RF training MAE is 0.8747 versus held-out-participant MAE 2.1123. There are only 75 independent questionnaire observations for 15 deployment features. Participant-mean target SD is 1.6758, versus within-participant residual SD 1.4650. These support concern about overfitting and heterogeneity; they do not establish a causal explanation.
-
-The earlier 28 model/feature comparisons remain exploratory. SnMouseDistance is included/excluded in those comparisons because the workbook marks it “unreliable?”. Production now consistently excludes it, SnMouseAct and SnTabfocusChange. The full research RF comparison with/without distance is MAE 2.0944/2.1038; that small selection result does not validate the sensor or justify individual deployment.
-
-This public dataset was already studied in the previous pass. Nested evaluation is an internal estimate of the specified procedure, not an untouched external validation or a claim that repeated development has no optimism. An independent consented participant cohort remains necessary.
-
-Relevant ignored outputs in ml/results:
-
-- nested_evaluation.json: outer/inner participant membership, rankings, fold metrics and fitting-gap diagnosis.
-- nested_metrics.csv: pooled outer metrics for selection and fixed comparators.
-- development_selection.csv: full-data inner ranking used for the final refit.
-- selected_oof_predictions.csv and cv_folds.json: held-out predictions and fold assignment.
-- exp1_* and experiments 2–5: exploratory comparison/ablation/reliability and descriptive plots.
-
-## Feature and API contract
+## Desktop and API contract
 
 The deployment feature order contains 15 finite nonnegative numeric measurements:
 
@@ -114,42 +95,69 @@ The deployment feature order contains 15 finite nonnegative numeric measurements
 - Mouse: SnLeftClicked, SnRightClicked, SnDoubleClicked, SnWheel, SnDragged.
 - Application: SnAppChange.
 
-Counts are per-minute rates; ratios are minute ratios. Completed windows are averaged over the current desktop session. Inactive windows remain in these means but do not produce a new current prediction. Desktop sessions still differ from SWELL's controlled condition blocks.
+The Java client submits only those 15 measurements, the demo flag and up to ten filtered session means. The service checks the exact field names and applies the fitted column order. Counts are rates per minute. Character and correction ratios are averaged per window. A correction ratio can exceed one. The character ratio ranges from zero to one. Consult [feature definitions](ml/preprocessing/features.py) for all names and the three desktop exclusions.
 
-Native letter codes are explicitly enumerated. Special keys overlap with other non-letter categories. Error keys include backspace/delete/Ctrl+Z; documented shortcuts are counted separately. Drags count operations. Unmeasured tab focus and non-equivalent uLog mouse actions are not fabricated. Distance remains available as a descriptive local geometry metric but is not a model input.
+The returned `prediction_kind` controls the model label. A population reference has no factor attributions and bypasses score alerts. `stress_class=-1` and an empty probability map preserve the regression contract. Use Pause or Resume in the session header to control monitoring. A service outage leaves the completed measurements accessible.
 
-GET /health returns model readiness and ordered columns. POST /predict rejects missing/extra features, nonfinite/negative measurements and CharactersRatio outside [0,1]. Metadata order must exactly equal the fitted pipeline's named columns, and the model checksum/count must match. Missing/corrupt models leave health degraded and predictions return 503.
+## Example request
 
-A minimal request uses participant_id, features and optionally demo_mode. The score response is continuous; stress_class=-1 and probabilities={} explicitly mean regression. prediction_kind distinguishes behavioral_regression from reference_baseline. The latter is the current fitted model and makes no individual behavioral claim. raw_stress_score is also returned; display bounds are 0–10.
+From the project root, with the model loaded, send a synthetic measurement using the service's field names. The trained mean returns the same reference for any valid input.
 
-Feature-replacement sensitivities for learned models compare real predictions with one feature replaced by its training median. They are not SHAP or causality. A population reference has no behavioral sensitivities. Activity and score-history fields are experimental heuristics, not validated fatigue or burnout assessments.
+```powershell
+$columns = (Invoke-RestMethod http://127.0.0.1:8000/health).feature_columns
+$features = @{}
+foreach ($name in $columns) { $features[$name] = 0.0 }
+$features.SnKeyStrokes = 120.0
+$features.SnChars = 90.0
+$features.CharactersRatio = 0.75
+$body = @{features = $features; demo_mode = $true} | ConvertTo-Json
+Invoke-RestMethod http://127.0.0.1:8000/predict -Method Post -ContentType 'application/json' -Body $body |
+    Select-Object model_name,prediction_kind,stress_score,demo_mode,top_factors
+```
 
-Java HTTP calls occur off the FX thread. Timeouts, corrupt responses and unavailable networking/backend produce an unavailable state. No heuristic, random or hardcoded score replaces a failed real model. Late responses are invalidated after pause, deletion or shutdown. Logs avoid request/response bodies and personal scores.
+```json
+{"model_name":"DummyMean","prediction_kind":"reference_baseline","stress_score":3.3,"demo_mode":true,"top_factors":[]}
+```
 
-## Consent, storage, exports and safety
+## What the evaluation measures
 
-Consent precedes real hooks and database sessions. The app does not persist typed content, passwords, clipboard contents, screenshots, application titles or executable names. Names are used transiently for category/switch detection; the Linux fallback no longer requests window titles. Gemini transmission is disabled.
+The workbook contains 3,139 minute rows from 25 participants. Removing 451 relaxation rows leaves 2,688 labeled minutes. Each questionnaire response repeats within its participant, block and condition. Averaging observed minutes produces **75 labeled observations**, three per participant. Thirty-one task minutes have missing counters. Ratios with missing source counts are set missing before grouping. Fold-local imputation handles residual missing values. The preprocessing audit records source and processed hashes. Training and experiments verify the same CSV bytes.
 
-H2 defaults to java-app/data/stressdb. Never delete/recreate this database to fix a run. Raw windows and exact session-mean inputs are stored in additive tables. Schema-3 real history excludes demo sessions, including historical demo records with an old real-model prefix. Legacy records remain stored.
+The deployment procedure uses 15 desktop-compatible measurements. Four inner participant folds rank candidates by held-out mean absolute error. A one-standard-error rule prefers the mean, then the median, when eligible. Five outer folds estimate performance for unseen participants. All conditions from a participant remain together. The final pipeline refits on all 75 observations after evaluation.
 
-Low/Moderate/High self-reports are ordinal-3, separate from the regression target. They are saved without ending the session, survive shutdown, and export as self_report_ordinal3. Export headers match measured values and source is LIVE_DESKTOP or SYNTHETIC_DEMO; desktop exports cannot be passed off as SWELL training observations. The daily report filters its requested day.
+| Held-out procedure | MAE | RMSE | R² |
+|---|---:|---:|---:|
+| Nested selection | 1.8772 | 2.2850 | −0.0539 |
+| Training mean | 1.8772 | 2.2850 | −0.0539 |
+| Training median | 1.8693 | 2.3811 | −0.1443 |
+| Previous random forest | 2.1123 | 2.5614 | −0.3242 |
 
-Data deletion requires confirmation and applies only to the selected participant. Tests verify cascades, preservation of another participant and rejection of late in-flight predictions. Restart after deletion to create a new consented session. No deletion test uses the personal database.
+The median had slightly lower pooled MAE. The predefined selection rule chose the mean in each outer fold. Negative R² means the held-out squared error exceeded the error of a single constant set to the pooled evaluation mean. The desktop collector and SWELL laboratory conditions also differ. Clinical interpretation and personal alerts require separate evidence. Activity indices are unvalidated heuristics.
 
-The unused break-reminder spinner was removed because it never scheduled reminders. The “I took a break” control records a break and resets the descriptive work streak. Closing the window normally hides it to the tray when supported; Settings → Quit & Exit Application stops hooks and closes the database.
+The scatter plot and prediction CSV now evaluate the same nested procedure. Exploratory regressors, mouse-distance comparisons and forest attributions answer separate research questions. Reproduce the numbers from `ml/results/nested_metrics.csv`, `nested_evaluation.json` and `selected_oof_predictions.csv`. Keep participant-level outputs private. [Experimental protocol](docs/experiments.md)
 
-Raw/derived datasets, personal databases, models, result artifacts, credentials, local overrides and audit copies are ignored. The [audit report](AUDIT_REPORT.md) records a database in the repository’s initial commit. Review that history separately before redistributing the repository.
+## Consent, storage and exports
 
-## Troubleshooting and attribution
+The default H2 database is `java-app/data/stressdb`. The prediction service defaults to loopback. Pause discards the unfinished interval, and Resume starts a new full interval. Settings can delete the current participant and associated rows. Quit closes the local database. CSV copies must be removed separately. The CSV export carries the source, synthetic flag and ordinal self-report. Use that export for local inspection. Only the licensed questionnaire observations enter the SWELL training path. [Consent and data lifecycle](docs/ethics_privacy.md)
 
-- Missing workbook: supply --input with your licensed local path; no synthetic fallback exists.
-- Degraded health / feature-order error: rerun preprocessing and training using the pinned environment.
-- HTTP 422: match /health feature_columns exactly; never invent missing measurements.
-- Port 8000 occupied: identify the existing process before stopping it; do not kill unrelated services.
-- Java “Unable to establish loopback connection” / “Invalid argument”: use run-java.ps1 or a short workspace -SocketDirectory. A short LocalAppData path can still be MSIX-virtualized in this environment.
-- Database lock: close another app instance normally; do not remove the DB file.
-- GUI tests require an unlocked desktop. Optional MySQL and non-Windows deployment have not been validated.
+## Verification
 
-Use SWELL under the download agreement and this project's noncommercial research scope. Keep raw/derived participant data and trained artifacts local. The source-code license grants no dataset redistribution rights.
+The Windows verification run passed all 27 Python tests and all 29 Java tests, including the JavaFX navigation and HTTP checks. The Python suite also runs from a fresh source copy with 24 passing tests and three data-dependent skips. A second training run reproduced the held-out CSV byte for byte.
+
+```powershell
+.\ml\.venv\Scripts\python.exe -m pytest ml/tests -q
+mvn -f java-app/pom.xml test
+mvn -f java-app/pom.xml "-Djavafx.ui.tests=true" "-Dstressml.integration=true" package
+```
+
+The full Java suite needs an interactive desktop, the preprocessed CSV and the backend. It uses in-memory H2, a consent-decline workflow and a synthetic session. For a custom service port set `ML_BASE_URL` in the Java terminal. The Python suite includes isolated fitted fixtures and leakage checks. Three data checks skip when processed observations are absent. See [setup and troubleshooting](docs/setup.md) and the [engineering audit](docs/engineering-review.md).
+
+The [previous validation report](VALIDATION_REPORT.md) and [earlier audit](AUDIT_REPORT.md) preserve earlier runs and debugging history.
+
+## Scope and next experiments
+
+The next study needs a separately consented desktop cohort with time-aligned questionnaire labels. Compare the frozen selection procedure with participant-specific references on future sessions. Quantify uncertainty across participants and check whether desktop counter definitions transfer before enabling individualized interpretation.
+
+Licensed input, trained artifacts, session databases and exports belong outside source control. Two earlier commits contain database history. Review that history before distributing a clone. The source code uses the [MIT license](LICENSE). Data access follows the SWELL agreement. The paper drafts, viva material and earlier validation reports document prior research stages.
 
 Cite Koldijk, Sappelli, Verberne, Neerincx and Kraaij (2014), “The SWELL Knowledge Work Dataset for Stress and User Modeling Research”, ACM ICMI: [author's paper](https://cs.ru.nl/~skoldijk/Papers/ICMI%202014%20paper_final_cr.pdf), [DOI](https://doi.org/10.1145/2663204.2663257). The workbook's Features and interest / Notes on the data sheets define the interaction counters and repeated condition ratings.

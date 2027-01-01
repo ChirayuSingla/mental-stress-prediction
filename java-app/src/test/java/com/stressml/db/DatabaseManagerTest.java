@@ -21,8 +21,7 @@ class DatabaseManagerTest {
             var w=new com.stressml.demo.SyntheticDataGenerator(60).next(true);w.sessionId=session;
             new FeatureRepository(db).insert(w);
             new PredictionRepository(db).sessionScores(user,10);
-            var result=new com.stressml.ml.MlClient(config).predict("EXPLICIT_DEMO_FIXTURE",w,null,
-                    java.util.List.of(),java.util.List.of(),java.util.List.of(),true);
+            var result=new com.stressml.ml.MlClient(config).predict(w, java.util.List.of(), true);
             assertTrue(result.isPresent());
             new PredictionRepository(db).insert(result.orElseThrow());
         }
@@ -36,14 +35,29 @@ class DatabaseManagerTest {
                 int session=sessions.start(user,false,user==sentinel);
                 var w=new com.stressml.model.FeatureWindow(); w.sessionId=session; w.windowStart=java.time.LocalDateTime.now();
                 new FeatureRepository(db).insert(w);
-                sessions.saveSelfReport(session,2,"ORDINAL-3");
+                assertThrows(java.sql.SQLException.class, () ->
+                        sessions.saveSelfReport(session, 1, "ORDINAL-3", w.id + 100));
+                assertNull(sessions.recent(user, 1).get(0).selfReportStress);
+                sessions.saveSelfReport(session, 2, "ORDINAL-3", w.id);
+                assertEquals(2, new FeatureRepository(db).bySession(session).get(0).stressLabel);
                 assertNull(sessions.recent(user,1).get(0).endedAt);
                 sessions.end(session,0,null,null);
                 assertEquals(2,sessions.recent(user,1).get(0).selfReportStress);
-                var p=new com.stressml.model.Prediction();p.featureId=w.id;p.stressScore=3.;p.modelName="Fixture";
+                var p=new com.stressml.model.Prediction();p.featureId=w.id;p.stressScore=3.;p.modelName="DummyMean"; p.predictionKind="reference_baseline"; p.demoMode=user==sentinel;
                 p.recommendations=java.util.List.of("fixture");new PredictionRepository(db).insert(p);
             }
             assertTrue(new PredictionRepository(db).sessionScores(sentinel,10).isEmpty());
+            var today = java.time.LocalDate.now();
+            var rows = sessions.summaries(first, false, today, today);
+            assertEquals(1, rows.size());
+            assertEquals(3., rows.get(0).score());
+            assertEquals(1, rows.get(0).windows());
+            assertTrue(rows.get(0).reference());
+            assertTrue(new FeatureRepository(db).byUser(first, true).isEmpty());
+            assertTrue(sessions.recent(first, 10, true).isEmpty());
+            assertTrue(sessions.summaries(sentinel, true, today, today).get(0).reference());
+            assertTrue(new PredictionRepository(db).sessionScores(first,10).isEmpty());
+            assertTrue(sessions.summaries(sentinel, false, today, today).isEmpty());
             users.deleteAllData(first);
             try(var c=db.connection();var st=c.createStatement()) {
                 for (String table : new String[]{"users","sessions","behavior_features","swell_feature_windows","predictions","swell_prediction_inputs","recommendations"})

@@ -1,8 +1,10 @@
+import json
 import numpy as np
 import pandas as pd
 import pytest
 from preprocessing.features import SWELL_ALL
 from preprocessing.preprocess_swell import preprocess_swell
+from preprocessing.preprocess import load_swell_observations
 
 def workbook(tmp_path, conflict=False):
     rows=[]
@@ -31,3 +33,21 @@ def test_conflicting_group_questionnaires_are_rejected(tmp_path):
 def test_missing_workbook_fails_without_synthetic_fallback(tmp_path):
     with pytest.raises(FileNotFoundError):
         preprocess_swell(str(tmp_path/"missing.xlsx"),str(tmp_path/"out"))
+
+
+def test_experiment_inputs_must_match_preprocessing_run(tmp_path):
+    preprocess_swell(workbook(tmp_path), tmp_path)
+    path = tmp_path / "processed/swell_aggregated.csv"
+    observations, audit = load_swell_observations(path)
+    assert len(observations) == audit["observations"] == 1
+    audit_path = path.parent / "preprocessing_audit.json"
+    original = audit_path.read_text()
+    audit["data_mode"] = "SYNTHETIC_DEMO"
+    audit_path.write_text(json.dumps(audit))
+    with pytest.raises(ValueError, match="provenance"):
+        load_swell_observations(path)
+    audit_path.write_text(original)
+    with path.open("a") as csv:
+        csv.write("\n")
+    with pytest.raises(ValueError, match="provenance"):
+        load_swell_observations(path)

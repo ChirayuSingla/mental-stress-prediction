@@ -29,18 +29,14 @@ from preprocessing.features import (
     TARGET,
 )
 
-DEFAULT_DATASET_PATH = r"C:\Users\chirayu singla\Downloads\0_SWELL\Behavioral-features - per minute.xlsx"
+DEFAULT_DATASET_PATH = Path(__file__).resolve().parents[1] / "data/raw/Behavioral-features - per minute.xlsx"
 DEFAULT_OUTPUT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
 
 
 def validate_file(path: Path) -> None:
     """Validate that the input dataset file exists and is accessible."""
-    if not path.exists():
-        raise FileNotFoundError(
-            f"\n[ERROR] SWELL dataset file not found at: '{path}'\n"
-            "Please check the path. The raw dataset should be located at:\n"
-            r"C:\Users\chirayu singla\Downloads\0_SWELL\Behavioral-features - per minute.xlsx"
-        )
+    if not path.is_file():
+        raise FileNotFoundError(f"SWELL workbook missing at {path}. Supply --input with your local path.")
     if not os.access(path, os.R_OK):
         raise PermissionError(f"[ERROR] Cannot read file at '{path}'. Check read permissions.")
 
@@ -141,7 +137,7 @@ def preprocess_swell(
     if missing_feats.any():
         cols_with_na = missing_feats[missing_feats > 0].to_dict()
         print(f"      Handling missing feature values in minute rows: {cols_with_na}")
-        print("      Missing rows occur in PP11/PP16 Condition I; group mean handles them automatically.")
+        print("      Block means use observed minutes. Training folds impute remaining gaps.")
 
     agg = df_valid.groupby(["PP", "Blok", "Condition"], as_index=False)[agg_cols].mean()
 

@@ -18,47 +18,26 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import yaml
-from sklearn.model_selection import GroupKFold, cross_val_predict
-from sklearn.metrics import mean_absolute_error, root_mean_squared_error, r2_score
+from sklearn.model_selection import GroupKFold
 from sklearn.inspection import permutation_importance
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from preprocessing.features import (
     SWELL_ALL,
+    DESKTOP_NO_DIST,
     SWELL_ALL_NO_MOUSE_DIST,
     FEATURE_GROUPS,
     FEATURE_DISPLAY_NAMES,
-    TARGET,
 )
-from preprocessing.preprocess import build_regression_matrix
+from preprocessing.preprocess import build_regression_matrix, load_swell_observations
 from training.models import candidate_regressors
+from training.train import evaluate_regression_cv, resolve_data_path
 from evaluation.plots import (
     plot_group_bars,
     plot_importance,
     plot_condition_distribution,
     plot_mousedistance_comparison,
 )
-
-
-def cv_regression(model, X: np.ndarray, y: np.ndarray, groups: np.ndarray, folds: int):
-    """Run GroupKFold cross-validation and compute regression metrics."""
-    cv = GroupKFold(n_splits=folds)
-    preds = cross_val_predict(model, X, y, groups=groups, cv=cv)
-    mae = mean_absolute_error(y, preds)
-    rmse = root_mean_squared_error(y, preds)
-    r2 = r2_score(y, preds)
-    return {
-        "mae": round(float(mae), 4),
-        "rmse": round(float(rmse), 4),
-        "r2": round(float(r2), 4),
-    }, preds
-
-
-def resolve_data_path(data_arg: str) -> Path:
-    p = Path(data_arg)
-    if p.exists():
-        return p
-    raise FileNotFoundError(f"SWELL dataset not found: {p}; run preprocessing first.")
 
 
 def main():
@@ -70,21 +49,21 @@ def main():
     ap.add_argument("--data", default=default_data, help="Path to processed SWELL CSV")
     ap.add_argument("--results", default=default_results, help="Output directory for results")
     ap.add_argument("--config", default=str(ml_dir / "config.yaml"), help="Config file")
-    ap.add_argument("--model", default="RandomForest", help="Model to use for ablation and SHAP")
+    ap.add_argument("--model", default="RandomForest", choices=list(candidate_regressors(include_mlp=False)),
+                    help="Regressor for feature ablation and condition summaries. SHAP uses the research forest.")
     args = ap.parse_args()
 
     cfg_path = Path(args.config)
-    cfg = yaml.safe_load(open(cfg_path)) if cfg_path.exists() else {}
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) if cfg_path.exists() else {}
     os.makedirs(args.results, exist_ok=True)
 
     seed = cfg.get("random_seed", 42)
     folds = cfg.get("cv_folds", 5)
 
     data_path = resolve_data_path(args.data)
-    df = pd.read_csv(data_path)
-    is_demo = "is_synthetic" in df and bool(df["is_synthetic"].max())
-    tag = "SYNTHETIC_DEMO" if is_demo else "REAL_SWELL"
-    target_col = "stress" if "stress" in df.columns else TARGET
+    df, audit = load_swell_observations(data_path)
+    tag = audit["data_mode"]
+    target_col = "stress"
 
     print(f"\n=================================================================")
     print(f"Running Experiments 2–5 on SWELL-KW dataset [{tag}]")
@@ -95,11 +74,11 @@ def main():
     print("[Exp 2] Feature-Group Ablation (GroupKFold CV)...")
     exp2_rows = []
     reg_models = candidate_regressors(seed, include_mlp=False)
-    eval_model = reg_models.get(args.model, reg_models["RandomForest"])
+    eval_model = reg_models[args.model]
 
     for gname, cols in FEATURE_GROUPS.items():
         X, y, groups = build_regression_matrix(df, cols, target_col)
-        m, _ = cv_regression(eval_model, X, y, groups, folds)
+        m, _ = evaluate_regression_cv(eval_model, X, y, groups, folds)
         m.update({
             "group": gname,
             "n_features": len(cols),
@@ -117,17 +96,18 @@ def main():
         r2_df,
         os.path.join(args.results, "exp2_feature_groups.png"),
         f"Experiment 2 — Feature-Group Ablation ({args.model})",
-        is_demo,
+        False,
         cols=("mae", "rmse"),
     )
 
     # ---- Experiment 3: SnMouseDistance reliability ablation ----
     print("\n[Exp 3] SnMouseDistance Reliability Comparison across all regressors...")
     exp3_rows = []
-    for with_dist, label, cols in [(True, "With_SnMouseDistance", SWELL_ALL), (False, "Without_SnMouseDistance", SWELL_ALL_NO_MOUSE_DIST)]:
+    for label, cols in [("With_SnMouseDistance", SWELL_ALL),
+                        ("Without_SnMouseDistance", SWELL_ALL_NO_MOUSE_DIST)]:
         X, y, groups = build_regression_matrix(df, cols, target_col)
         for mname, pipe in candidate_regressors(seed, include_mlp=False).items():
-            m, _ = cv_regression(pipe, X, y, groups, folds)
+            m, _ = evaluate_regression_cv(pipe, X, y, groups, folds)
             m.update({
                 "model": mname,
                 "feature_set": label,
@@ -143,7 +123,7 @@ def main():
     plot_mousedistance_comparison(
         r3_df,
         os.path.join(args.results, "exp3_snmousedistance_reliability.png"),
-        is_demo,
+        False,
     )
 
     # ---- Experiment 4: Feature importance & SHAP explainability ----
@@ -164,7 +144,7 @@ def main():
         imp_series,
         os.path.join(args.results, "exp4_feature_importance_rf.png"),
         "Experiment 4 — Random Forest Feature Importance (Impurity Reduction)",
-        is_demo,
+        False,
     )
 
     # Permutation importance
@@ -183,7 +163,7 @@ def main():
         perm_series,
         os.path.join(args.results, "exp4_permutation_importance.png"),
         "Experiment 4 — Held-out participant permutation importance (MAE increase)",
-        is_demo,
+        False,
     )
 
     # SHAP summary plot for continuous regression
@@ -217,17 +197,19 @@ def main():
             os.path.join(args.results, "exp4_shap_mean_abs.csv"), header=["mean_abs_shap"]
         )
         print("  SHAP analysis successfully generated.")
-    except Exception as exc:
-        print(f"  [Exp 4] SHAP analysis skipped due to: {exc}")
+    except ImportError as exc:
+        print(f"  [Exp 4] SHAP unavailable: {exc}")
 
     # ---- Experiment 5: Condition-level stress response ----
     print("\n[Exp 5] Condition-Level Stress Analysis (Neutral vs. Interruption vs. Time Pressure)...")
     # Ground truth stress distribution across experimental conditions
     cond_plot = os.path.join(args.results, "exp5_condition_stress_distribution.png")
-    plot_condition_distribution(df, cond_plot, is_demo)
+    plot_condition_distribution(df, cond_plot, False)
 
     # Cross-validated predicted vs actual stress across conditions
-    _, cv_preds = cv_regression(eval_model, X, y, groups, folds)
+    # Use the same deployment inputs as the fixed comparator in experiment 1.
+    X, y, groups = build_regression_matrix(df, DESKTOP_NO_DIST, target_col)
+    _, cv_preds = evaluate_regression_cv(eval_model, X, y, groups, folds)
     df_pred = df.copy()
     df_pred["predicted_stress"] = cv_preds
     df_pred["prediction_error"] = np.abs(df_pred["predicted_stress"] - df_pred[target_col])
@@ -239,6 +221,8 @@ def main():
         mae=("prediction_error", "mean"),
         count=("stress", "count"),
     ).reset_index()
+    cond_summary["model"] = args.model
+    cond_summary["feature_count"] = len(DESKTOP_NO_DIST)
     cond_summary["data_mode"] = tag
     cond_summary_csv = os.path.join(args.results, "exp5_condition_stress_summary.csv")
     cond_summary.to_csv(cond_summary_csv, index=False)

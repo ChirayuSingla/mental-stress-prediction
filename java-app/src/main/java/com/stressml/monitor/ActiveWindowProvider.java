@@ -8,8 +8,6 @@ import com.sun.jna.platform.win32.Kernel32;
 import com.sun.jna.platform.win32.WinNT;
 import com.sun.jna.platform.win32.Psapi;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
 import java.util.Locale;
 
 /**
@@ -21,11 +19,14 @@ public class ActiveWindowProvider {
 
     public String foregroundProcessName() {
         try {
-            if (os.contains("win")) return windows();
+            if (os.startsWith("windows")) return windows();
             if (os.contains("mac")) return exec("osascript", "-e",
                     "tell application \"System Events\" to get name of first application process whose frontmost is true");
-            return exec("sh", "-c", "xdotool getactivewindow getwindowclassname 2>/dev/null");
-        } catch (Throwable t) {
+            return exec("xdotool", "getactivewindow", "getwindowclassname");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (java.io.IOException | RuntimeException | LinkageError e) {
             return null;
         }
     }
@@ -49,12 +50,17 @@ public class ActiveWindowProvider {
         } finally { Kernel32.INSTANCE.CloseHandle(h); }
     }
 
-    private String exec(String... cmd) throws Exception {
-        Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
-        try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
-            String line = r.readLine();
-            p.waitFor();
-            return line;
+    private String exec(String... cmd) throws java.io.IOException, InterruptedException {
+        Process process = new ProcessBuilder(cmd).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+        try {
+            if (!process.waitFor(750, java.util.concurrent.TimeUnit.MILLISECONDS) || process.exitValue() != 0) {
+                return null;
+            }
+            try (var reader = process.inputReader()) {
+                return reader.readLine();
+            }
+        } finally {
+            if (process.isAlive()) process.destroyForcibly();
         }
     }
 }

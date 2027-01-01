@@ -38,22 +38,25 @@ public class NotificationService {
 
                 PopupMenu popup = new PopupMenu();
 
-                MenuItem showItem = new MenuItem("Open Dashboard");
+                MenuItem showItem = new MenuItem("Open session");
                 showItem.addActionListener(e -> Platform.runLater(this::restoreMainStage));
                 popup.add(showItem);
 
-                MenuItem breakItem = new MenuItem("Take a 5-Min Break");
+                MenuItem breakItem = new MenuItem("Record a break");
                 breakItem.addActionListener(e -> Platform.runLater(ctx::recordBreak));
                 popup.add(breakItem);
 
                 popup.addSeparator();
 
-                MenuItem pauseItem = new MenuItem("Pause Monitoring");
-                pauseItem.addActionListener(e -> Platform.runLater(() -> {
-                    boolean nowActive = !ctx.monitoringActive.get();
-                    ctx.setMonitoring(nowActive);
-                    pauseItem.setLabel(nowActive ? "Pause Monitoring" : "Resume Monitoring");
+                MenuItem pauseItem = new MenuItem(ctx.monitoringActive.get()
+                        ? "Pause Monitoring" : "Resume Monitoring");
+                ctx.monitoringActive.addListener((o, previous, active) ->
+                        EventQueue.invokeLater(() -> pauseItem.setLabel(active ? "Pause Monitoring" : "Resume Monitoring")));
+                ctx.sessionDeleted.addListener((o, previous, deleted) -> EventQueue.invokeLater(() -> {
+                    pauseItem.setEnabled(!deleted);
+                    breakItem.setEnabled(!deleted);
                 }));
+                pauseItem.addActionListener(e -> Platform.runLater(() -> ctx.setMonitoring(!ctx.monitoringActive.get())));
                 popup.add(pauseItem);
 
                 popup.addSeparator();
@@ -99,12 +102,12 @@ public class NotificationService {
 
     private void setupWindowCloseHandler() {
         mainStage.setOnCloseRequest(e -> {
-            if (traySupported) {
+            if (traySupported && !ctx.sessionDeleted.get()) {
                 e.consume();
                 mainStage.hide();
                 showTrayMessage(
                         "Stress Monitor Running in Background",
-                        "The app is continuously monitoring and will pop up an alert if high stress is detected.",
+                        "Open the tray menu to restore the session or quit.",
                         TrayIcon.MessageType.INFO
                 );
             } else {

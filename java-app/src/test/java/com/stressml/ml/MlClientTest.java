@@ -24,7 +24,7 @@ class MlClientTest {
             System.setProperty("ml.base.url", "http://127.0.0.1:" + server.getAddress().getPort());
             System.setProperty("ml.timeout.ms", "200");
             MlClient client = new MlClient(AppConfig.load());
-            assertTrue(client.predict("TEST", new FeatureWindow(), null, List.of(), List.of(), List.of(), false).isEmpty());
+            assertTrue(client.predict(new FeatureWindow(), List.of(), false).isEmpty());
             assertTrue(client.lastError().contains("HttpTimeoutException"), client.lastError());
         } finally { System.clearProperty("ml.base.url"); System.clearProperty("ml.timeout.ms"); server.stop(0); }
     }
@@ -41,10 +41,10 @@ class MlClientTest {
         try {
             System.setProperty("ml.base.url", "http://127.0.0.1:" + server.getAddress().getPort());
             MlClient client = new MlClient(AppConfig.load());
-            assertTrue(client.predict("TEST", new FeatureWindow(), null, List.of(), List.of(), List.of(), false).isEmpty());
+            assertTrue(client.predict(new FeatureWindow(), List.of(), false).isEmpty());
             assertTrue(client.lastError().contains("HTTP 503"));
             status.set(200);
-            assertTrue(client.predict("TEST", new FeatureWindow(), null, List.of(), List.of(), List.of(), false).isEmpty());
+            assertTrue(client.predict(new FeatureWindow(), List.of(), false).isEmpty());
             assertEquals("Prediction unavailable: IllegalArgumentException", client.lastError());
         } finally { System.clearProperty("ml.base.url"); server.stop(0); }
     }
@@ -55,8 +55,14 @@ class MlClientTest {
         assertThrows(RuntimeException.class, () -> client.parse("{\"stress_score\":80,\"model_name\":\"test\",\"data_mode\":\"REAL_SWELL\"}", 1));
     }
 
+    @Test void missingKindCannotTurnReferenceIntoBehavioralAlert() {
+        var client = new MlClient(AppConfig.load());
+        String json = "{\"stress_score\":7,\"model_name\":\"DummyMean\",\"data_mode\":\"REAL_SWELL\"}";
+        assertThrows(IllegalArgumentException.class, () -> client.parse(json, 2));
+    }
+
     @Test void parsesContinuousRegressionWithoutProbabilities() {
-        var p = new MlClient(AppConfig.load()).parse("{\"stress_score\":3.27,\"model_name\":\"SVR\",\"data_mode\":\"REAL_SWELL\"}", 42);
+        var p = new MlClient(AppConfig.load()).parse("{\"stress_score\":3.27,\"prediction_kind\":\"behavioral_regression\",\"model_name\":\"SVR\",\"data_mode\":\"REAL_SWELL\"}", 42);
         assertEquals(3.27, p.stressScore); assertEquals(-1, p.stressClass); assertEquals(42, p.featureId);
     }
 
@@ -75,7 +81,7 @@ class MlClientTest {
                 w.recordedSwellFeatures.put(headers[i], Double.parseDouble(values[i]));
         MlClient client = new MlClient(AppConfig.load());
         assertTrue(client.isHealthy());
-        var p = client.predict("JAVA_INTEGRATION", w, null, List.of(), List.of(), List.of(), false);
+        var p = client.predict(w, List.of(), false);
         assertTrue(p.isPresent(), client.lastError());
         assertTrue(p.get().stressScore >= 0 && p.get().stressScore <= 10);
         assertEquals("REAL_SWELL", p.get().dataMode);

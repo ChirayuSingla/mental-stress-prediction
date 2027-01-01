@@ -1,6 +1,24 @@
 """Validate condition-block observations; learned preprocessing belongs in folds."""
+import hashlib
+import io
+import json
+from pathlib import Path
+
 import numpy as np
+import pandas as pd
 from .features import SWELL_ALL
+
+
+def load_swell_observations(path):
+    """Read exactly the CSV bytes recorded by the workbook preprocessing run."""
+    path = Path(path)
+    payload = path.read_bytes()
+    audit = json.loads((path.parent / "preprocessing_audit.json").read_text(encoding="utf-8"))
+    if audit.get("data_mode") != "REAL_SWELL" or audit.get("processed_sha256") != hashlib.sha256(payload).hexdigest():
+        raise ValueError("Preprocessing provenance does not match CSV; rerun SWELL preprocessing")
+    observations = pd.read_csv(io.BytesIO(payload))
+    validate_swell_df(observations, SWELL_ALL)
+    return observations, audit
 
 def validate_swell_df(df, feature_cols, target_col="stress"):
     required = list(feature_cols) + [target_col, "participant_id", "block", "condition"]

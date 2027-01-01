@@ -20,9 +20,10 @@ public final class ConsentDialog {
         a.setContentText("""
                 Collected: typing timing/counts, mouse movement geometry, application CATEGORY, work/idle durations.
                 NOT collected: typed text, passwords, messages, window titles, screenshots, clipboard.
-                Data is stored locally in your database and can be deleted at any time from Settings.
-                Monitoring can be paused at any time and its state is always visible on screen.
-                This is a behavioural research prediction tool, not a medical diagnostic system.
+                The configured database stores your sessions, self-reports and results. Settings deletes the current participant record.
+                The desktop sends aggregate features and recent score summaries to the configured prediction service.
+                With tray support, closing the window keeps monitoring active. Use Pause or Quit to stop collection.
+                This tool is for behavioural research. Desktop predictions lack clinical validation.
 
                 Do you consent to start monitoring?""");
         a.getButtonTypes().setAll(ButtonType.YES, ButtonType.NO);

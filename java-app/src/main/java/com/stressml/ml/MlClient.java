@@ -4,7 +4,6 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonObject;
 import com.stressml.config.AppConfig;
-import com.stressml.model.BaselineProfile;
 import com.stressml.model.FeatureWindow;
 import com.stressml.model.Prediction;
 import org.slf4j.Logger;
@@ -44,14 +43,11 @@ public class MlClient {
         } catch (Exception e) { return false; }
     }
 
-    public Optional<Prediction> predict(String participantCode, FeatureWindow w, BaselineProfile baseline,
-                                        List<Double> recentScores, List<Double> recentDurations, List<Integer> recentBreaks, boolean demo) {
+    public Optional<Prediction> predict(FeatureWindow w, List<Double> recentScores, boolean demo) {
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("participant_id", participantCode);
         body.put("features", w.toSwellFeatureMap());
-        body.put("active_app_category", w.activeAppCategory.name());
-        body.put("recent_stress_scores", recentScores.stream().filter(v -> Double.isFinite(v) && v >= 0 && v <= 10).toList()); body.put("recent_session_durations_min", recentDurations);
-        body.put("recent_break_counts", recentBreaks); body.put("demo_mode", demo);
+        body.put("recent_stress_scores", recentScores.stream().filter(v -> Double.isFinite(v) && v >= 0 && v <= 10).toList());
+        body.put("demo_mode", demo);
         try {
             HttpRequest req = HttpRequest.newBuilder(URI.create(baseUrl + "/predict")).timeout(Duration.ofMillis(timeoutMs))
                     .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(gson.toJson(body))).build();
@@ -62,6 +58,7 @@ public class MlClient {
                 log.warn("{}", lastError); return Optional.empty();
             }
             Prediction result = parse(r.body(), w.id);
+            if (result.demoMode != demo) throw new IllegalArgumentException("Mismatched demo flag");
             lastError = "";
             return Optional.of(result);
         } catch (InterruptedException e) {
@@ -80,26 +77,26 @@ public class MlClient {
         if (o == null || !o.has("stress_score") || !o.has("model_name") || !o.has("data_mode")
                 || !"REAL_SWELL".equals(o.get("data_mode").getAsString()))
             throw new IllegalArgumentException("Invalid real regression response");
+        if (!o.has("prediction_kind") || !o.get("stress_score").isJsonPrimitive()
+                || !o.getAsJsonPrimitive("stress_score").isNumber())
+            throw new IllegalArgumentException("Missing prediction kind or numeric score");
         double score = o.get("stress_score").getAsDouble();
         if (!Double.isFinite(score) || score < 0 || score > 10)
             throw new IllegalArgumentException("Invalid questionnaire score");
         Prediction p = new Prediction(); p.featureId = featureId;
         p.stressClass = -1;
         p.stressLabel = o.has("stress_label") ? o.get("stress_label").getAsString() : "Stress Score";
-        if (o.has("probabilities") && o.get("probabilities").isJsonObject()) {
-            JsonObject pr = o.getAsJsonObject("probabilities");
-            p.probLow = pr.has("Low Stress") ? pr.get("Low Stress").getAsDouble() : 0.0;
-            p.probModerate = pr.has("Moderate Stress") ? pr.get("Moderate Stress").getAsDouble() : 0.0;
-            p.probHigh = pr.has("High Stress") ? pr.get("High Stress").getAsDouble() : 0.0;
-        }
-        p.stressScore = o.has("stress_score") ? o.get("stress_score").getAsDouble() : 0.0;
+        p.stressScore = score;
         p.fatigueScore = o.has("fatigue_score") ? o.get("fatigue_score").getAsDouble() : 0.0;
         p.burnoutScore = o.has("burnout_score") ? o.get("burnout_score").getAsDouble() : 0.0;
         p.burnoutLabel = o.has("burnout_risk") ? o.get("burnout_risk").getAsString() : "Low";
         p.modelName = o.has("model_name") ? o.get("model_name").getAsString() : "n/a";
         p.dataMode = o.has("data_mode") ? o.get("data_mode").getAsString() : "REAL_SWELL";
         p.demoMode = o.has("demo_mode") && o.get("demo_mode").getAsBoolean();
-        p.predictionKind = o.has("prediction_kind") ? o.get("prediction_kind").getAsString() : "behavioral_regression";
+        p.predictionKind = o.get("prediction_kind").getAsString();
+        if (!Set.of("reference_baseline", "behavioral_regression").contains(p.predictionKind)
+                || p.modelName.startsWith("Dummy") != p.predictionKind.equals("reference_baseline"))
+            throw new IllegalArgumentException("Inconsistent model and prediction kind");
         if (o.has("top_factors") && o.get("top_factors").isJsonArray()) {
             o.getAsJsonArray("top_factors").forEach(el -> {
                 JsonObject f = el.getAsJsonObject(); Prediction.Factor fac = new Prediction.Factor();

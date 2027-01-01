@@ -22,11 +22,27 @@ class ReportGeneratorTest {
         assertFalse(lines.get(0).contains("SnMouseDistance"));
         assertFalse(Arrays.asList(header).contains("stress"));
     }
-    @Test void dailyAverageUsesOnlyTheRequestedDay() {
-        Session a=new Session();a.id=1;a.startedAt=LocalDateTime.of(2026,10,18,9,0);
-        Session b=new Session();b.id=2;b.startedAt=a.startedAt.minusDays(1);
-        String report=new ReportGenerator().dailyReport(a.startedAt.toLocalDate(),
-            List.of(new double[]{1,2},new double[]{2,9}),List.of(a,b),false);
-        assertTrue(report.contains("2.0 / 10"));assertFalse(report.contains("5.5 / 10"));
+    @Test void reportsUseCalendarBoundariesAndSeparateDemoFromLive() throws Exception {
+        var day = java.time.LocalDate.of(2026, 10, 18);
+        try (var db = new com.stressml.db.DatabaseManager(com.stressml.config.AppConfig.load())) {
+            db.initialiseSchemaIfEmbedded();
+            var repo = new com.stressml.db.SessionRepository(db);
+            int user = new com.stressml.db.UserRepository(db).findOrCreate("REPORT_TEST");
+            try (var connection = db.connection();
+                 var insert = connection.prepareStatement("INSERT INTO sessions(user_id, started_at, is_demo) VALUES (?,?,?)")) {
+                for (int offset = -7; offset <= 22; offset++) {
+                    insert.setInt(1, user);
+                    insert.setObject(2, day.plusDays(Math.min(0, offset)).atStartOfDay());
+                    insert.setBoolean(3, offset == 22);
+                    insert.executeUpdate();
+                }
+            }
+            assertEquals(22, repo.summaries(user, false, day, day).size());
+            assertEquals(1, repo.summaries(user, true, day, day).size());
+            var week = repo.summaries(user, false, day.minusDays(6), day);
+            assertEquals(28, week.size());
+            assertTrue(new ReportGenerator().sessionReport(day.minusDays(6), day, week, false)
+                    .contains("No model result recorded"));
+        }
     }
 }

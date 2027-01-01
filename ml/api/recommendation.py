@@ -1,6 +1,5 @@
-"""Rule-based recommendation engine (+ optional Gemini free-tier re-phrasing, never sending raw data)."""
-import json
-from typing import Dict, List, Optional
+"""Legacy offline rules for the synthetic demo."""
+from typing import Dict, List
 
 
 class RuleBasedRecommender:
@@ -29,28 +28,3 @@ class RuleBasedRecommender:
         if not has_baseline:
             recs.append("Calibration incomplete — recommendations become personalised after the baseline sessions.")
         return recs[:4]
-
-
-class GeminiRephraser:
-    """Optionally re-phrases rule outputs with the Gemini API free tier. Sends ONLY the rule text and a few
-    aggregate numbers — never keystrokes, application names or raw behavioural logs. Falls back silently."""
-    URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent"
-
-    def __init__(self, api_key: Optional[str]):
-        self.enabled = bool(api_key); self.key = api_key
-
-    def rephrase(self, recs: List[str], context: Dict) -> List[str]:
-        if not self.enabled or not recs:
-            return recs
-        try:
-            import requests
-            prompt = ("You are a workplace-wellness assistant. Rewrite the following recommendations as 2-4 short, warm, "
-                      "non-medical sentences. Do not diagnose. Return a JSON list of strings only.\n"
-                      f"Context: {json.dumps(context)}\nRecommendations: {json.dumps(recs)}")
-            r = requests.post(f"{self.URL}?key={self.key}", json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=8)
-            text = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip().strip("`")
-            text = text[text.find("["):text.rfind("]") + 1]
-            out = json.loads(text)
-            return [str(x) for x in out][:4] if isinstance(out, list) and out else recs
-        except Exception:
-            return recs

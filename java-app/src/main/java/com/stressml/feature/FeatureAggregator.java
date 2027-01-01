@@ -16,7 +16,6 @@ public class FeatureAggregator {
     private final MouseStats mouseStats = new MouseStats();
     private final ApplicationMonitor appMonitor = new ApplicationMonitor(new ActiveWindowProvider(), new AppCategoryMapper());
     private double continuousWorkS;
-    private long lastKeyActivity = -1;
 
     public FeatureAggregator(int windowSeconds, int idleThresholdSeconds) {
         this.windowSeconds = windowSeconds; this.idleThresholdSeconds = idleThresholdSeconds;

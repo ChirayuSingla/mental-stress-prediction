@@ -41,7 +41,7 @@ public class AppContext {
     public final ObjectProperty<Prediction> latestPrediction = new SimpleObjectProperty<>(new Prediction());
     public final ObjectProperty<FeatureWindow> latestWindow = new SimpleObjectProperty<>(new FeatureWindow());
     public final ObservableList<FeatureWindow> sessionWindows = FXCollections.observableArrayList();
-    public final ObservableList<Prediction> sessionPredictions = FXCollections.observableArrayList();
+    public final BooleanProperty sessionDeleted = new SimpleBooleanProperty(false);
     public final BooleanProperty monitoringActive = new SimpleBooleanProperty(false);
     public final BooleanProperty mlOnline = new SimpleBooleanProperty(false);
     public final StringProperty predictionStatus = new SimpleStringProperty("Waiting for first completed window");
@@ -108,7 +108,8 @@ public class AppContext {
             boolean active = collecting;
             Platform.runLater(() -> {
                 monitoringActive.set(active);
-                predictionStatus.set(active ? "Waiting for a full measurement window" : "Monitoring paused");
+                if (!active) predictionStatus.set(on ? "Monitoring could not start. Check permissions." : "Monitoring paused");
+                else predictionStatus.set("Waiting for a full measurement window");
             });
         }
     }
@@ -136,7 +137,7 @@ public class AppContext {
     private void cycle(long expectedGeneration) throws SQLException {
         FeatureWindow w, input = new FeatureWindow();
         Map<String, Double> dev;
-        List<double[]> hist;
+        List<Double> scores;
         int observationWindows;
         synchronized (cycleLock) {
             if (!collecting || closed || generation != expectedGeneration) return;
@@ -154,7 +155,8 @@ public class AppContext {
                 Platform.runLater(() -> calibrationStatus.set(status));
             }
             dev = baseline.deviations(w);
-            hist = predictions.sessionScores(userId, 10);
+            scores = isDemoMode()
+                    ? List.of() : predictions.sessionScores(userId, 10).stream().map(row -> row[1]).toList();
             input.id = w.id; input.activeAppCategory = w.activeAppCategory;
             input.recordedSwellFeatures = observation.add(w.toSwellFeatureMap());
             observationWindows = observation.windows();
@@ -162,9 +164,7 @@ public class AppContext {
 
         boolean empty = w.toSwellFeatureMap().entrySet().stream()
                 .filter(e -> !e.getKey().endsWith("Ratio")).allMatch(e -> e.getValue() == 0);
-        Optional<Prediction> result = empty ? Optional.empty() : ml.predict(config.participantCode(), input, null,
-                hist.stream().map(a -> a[1]).toList(), hist.stream().map(a -> a[4]).toList(),
-                hist.stream().map(a -> (int) a[3]).toList(), isDemoMode());
+        Optional<Prediction> result = empty ? Optional.empty() : ml.predict(input, scores, isDemoMode());
         Prediction p = result.orElseGet(() -> {
             Prediction unavailable = new Prediction();
             unavailable.stressLabel = empty ? "No interaction in completed window" : "Prediction unavailable";
@@ -185,9 +185,10 @@ public class AppContext {
                 mlOnline.set(result.isPresent());
                 predictionStatus.set(result.isPresent() ? p.stressLabel :
                         empty ? "No interaction in completed window" : ml.lastError());
-                latestWindow.set(w); latestPrediction.set(p); latestDeviations.set(dev);
+                latestWindow.set(w);
+                latestDeviations.set(dev);
+                latestPrediction.set(p);
                 sessionWindows.add(w);
-                if (result.isPresent()) sessionPredictions.add(p);
             });
             if (result.isPresent() && !"reference_baseline".equals(p.predictionKind)
                     && p.stressScore >= config.highStressThreshold() && highStressListener != null)
@@ -200,19 +201,34 @@ public class AppContext {
         this.highStressListener = listener;
     }
 
-    public void recordBreak() {
-        synchronized (cycleLock) { sessionBreaks.set(sessionBreaks.get() + 1); aggregator.resetContinuousWork(); }
+    public boolean recordBreak() {
+        synchronized (cycleLock) {
+            if (sessionId <= 0 || closed) return false;
+            try {
+                sessions.recordBreak(sessionId);
+                sessionBreaks.set(sessionBreaks.get() + 1);
+                aggregator.resetContinuousWork();
+                return true;
+            } catch (SQLException e) {
+                log.warn("Could not save break ({})", e.getSQLState());
+                return false;
+            }
+        }
     }
 
-    public void submitSelfReport(int level) {
+    public boolean submitSelfReport(int level) {
         if (level < 0 || level > 2) throw new IllegalArgumentException("Ordinal report must be 0, 1 or 2");
         synchronized (cycleLock) {
-            if (sessionId <= 0 || closed) return;
+            if (sessionId <= 0 || closed) return false;
             FeatureWindow w = latestWindow.get();
             try {
-                sessions.saveSelfReport(sessionId, level, "ORDINAL-3");
-                if (w != null && w.id > 0) { features.saveOrdinalSelfReport(w.id, sessionId, level); w.stressLabel = level; }
-            } catch (SQLException e) { predictionStatus.set("Self-report could not be saved"); }
+                sessions.saveSelfReport(sessionId, level, "ORDINAL-3", w.id);
+                if (w.id > 0) w.stressLabel = level;
+                return true;
+            } catch (SQLException e) {
+                log.warn("Failed to save self-report ({})", e.getSQLState());
+                return false;
+            }
         }
     }
 
@@ -222,7 +238,10 @@ public class AppContext {
             try {
                 users.deleteAllData(userId); baseline.setProfile(null); sessionId = 0; userId = 0;
                 Platform.runLater(() -> {
-                    sessionWindows.clear(); sessionPredictions.clear(); latestWindow.set(new FeatureWindow());
+                    sessionDeleted.set(true);
+                    calibrationStatus.set("Session deleted");
+                    sessionBreaks.set(0);
+                    sessionWindows.clear(); latestWindow.set(new FeatureWindow());
                     latestPrediction.set(new Prediction()); latestDeviations.set(Map.of());
                     predictionStatus.set("Data deleted. Restart the app for a new session.");
                 });

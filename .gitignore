@@ -15,7 +15,6 @@ ml/data/**/*.csv
 !ml/data/README.md
 
 # Trained ML Models & Results
-ml/models/*.joblib
 ml/models/*.json
 ml/results/*.png
 ml/results/*.csv
@@ -39,3 +38,10 @@ application.properties
 *.pem
 *.key
 .sockets/
+*.ods
+*.joblib
+*_export.csv
+
+# Local study notes and exports
+[Rr][Ee][Aa][Dd][Mm][Ee]*[Pp][Ee][Rr][Ss][Oo][Nn][Aa][Ll]*
+[Pp][Ee][Rr][Ss][Oo][Nn][Aa][Ll]*[Rr][Ee][Aa][Dd][Mm][Ee]*

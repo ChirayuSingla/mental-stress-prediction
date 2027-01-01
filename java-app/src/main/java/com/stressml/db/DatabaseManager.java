@@ -33,13 +33,17 @@ public class DatabaseManager implements AutoCloseable {
     public void initialiseSchemaIfEmbedded() {
         if (!embedded) return;
         try (InputStream in = getClass().getResourceAsStream("/schema.sql")) {
-            if (in == null) { log.warn("schema.sql not on classpath; skipping bootstrap"); return; }
+            if (in == null) throw new IllegalStateException("Missing schema.sql resource");
             String sql = new String(in.readAllBytes(), StandardCharsets.UTF_8)
                     .replaceAll("(?i)CREATE DATABASE[^;]*;", "").replaceAll("(?i)USE [^;]*;", "")
                     .replaceAll("(?i)ENGINE=InnoDB", "").replaceAll("(?i)ON UPDATE CURRENT_TIMESTAMP", "")
                     .replaceAll("(?i),\\s*INDEX [^,)]*\\([^)]*\\)", "");
             try (Connection c = connection(); Statement st = c.createStatement()) {
                 for (String stmt : sql.split(";")) if (!stmt.isBlank()) st.execute(stmt);
+
+                st.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user_started ON sessions(user_id, started_at)");
+                st.execute("CREATE INDEX IF NOT EXISTS idx_features_session_time ON behavior_features(session_id, window_start)");
+                st.execute("CREATE INDEX IF NOT EXISTS idx_predictions_feature ON predictions(feature_id)");
             }
             log.info("Embedded schema ready");
         } catch (IOException | SQLException e) {

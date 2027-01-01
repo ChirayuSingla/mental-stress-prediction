@@ -1,3 +1,5 @@
+> Historical research notes. The [current methods and reproduced results](experiments.md) describe the deployed estimator and validation protocol.
+
 # Current methodology
 
 SWELL's Stress target is a repeated condition-block questionnaire score. Aggregate PP/Blok/Condition first: 75 independent labeled observations from 25 participants; exclude unlabeled R. The supervised experiment uses only interaction features.

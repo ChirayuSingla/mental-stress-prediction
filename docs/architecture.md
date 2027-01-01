@@ -1,13 +1,37 @@
-# Current system architecture
+# Application architecture
 
-Consent → native counts/geometry and foreground process category polling → completed per-minute windows → local H2/JDBC persistence → current-session mean feature map → Java HTTP/1.1 client → FastAPI named-column validation → fitted SWELL regression pipeline → score/reference + explicitly experimental heuristics → persisted exact inputs → FX-thread UI updates.
+The desktop owns collection and session state. The service loads a trusted local pipeline once per lifespan. The training scripts own feature selection and evaluation. The personal baseline stays on the desktop for comparison.
 
-The deployment map has 15 keyboard, mouse and application counters/ratios. SnMouseAct, SnTabfocusChange and questioned SnMouseDistance are excluded. Baseline deviations, categories, participant ID and condition are not regressor inputs. Named training columns, metadata order, artifact hash and inference DataFrame order are checked.
+```mermaid
+sequenceDiagram
+    participant FX as JavaFX
+    participant C as AppContext
+    participant DB as H2
+    participant API as FastAPI
+    FX->>C: Start demo or consent to monitoring
+    C->>DB: Start session
+    loop Complete windows
+        C->>DB: Store feature row and measured SWELL map
+        C->>C: Update running means across completed windows
+        opt Measurable interaction
+            C->>API: POST /predict outside cycle lock
+            API-->>C: Score, estimator name, prediction kind
+            C->>C: Check generation after HTTP
+            C->>DB: Save prediction, recommendations and exact inputs
+        end
+        C-->>FX: Publish current state on JavaFX thread
+    end
+    FX->>C: Pause or delete
+    C->>C: Cancel pending window and invalidate late callbacks
+```
 
-The current model is a training-target mean population reference selected by conservative nested participant-grouped validation. It does not individualize scores from behavior, generate probabilities or claim clinical validity. Learned-model median-replacement sensitivities are genuine prediction differences, not SHAP or causality; the reference has no feature contributions.
+## Failure boundaries
 
-AppContext serializes measurement/storage transitions under a short lock and performs HTTP outside that lock. Generation tokens discard late responses after pause/resume/deletion. A scheduler restarts a complete interval on resume. Empty windows persist measurements without a current prediction. Demo records are isolated from real history.
+- A completed window can survive a service outage. A failed HTTP request leaves its score absent. The UI identifies idle input, an unavailable model and paused monitoring.
+- Native hooks start after consent. Synthetic mode bypasses the hooks. A mode flag in the response must match the request before persistence.
+- The observation accumulator costs O(F) per completed window and O(F) memory for F measurements. The main chart holds 30 points, each behaviour line holds 120, and category totals cover the session. Session windows and database rows still grow with elapsed collection time.
+- Self-report updates use one transaction for the session and optional window. The window update checks both identifiers. Breaks update the active session immediately.
+- Reports use a participant and mode filter plus a half-open local timestamp range. A left join preserves sessions without inference. If a model changes during a session, the report prefers the individual estimates and averages the available reference rows only when those estimates are absent. Schema-3 behavioral trends exclude reference rows. The session mean weights available estimates equally.
+- Deployment requires 15 named inputs. The artifact checksum, fitted column order, estimator class and declared prediction kind must agree. Java verifies response type and numeric scale before storage. The configured service defaults to loopback.
 
-The database retains original legacy tables plus swell_feature_windows and swell_prediction_inputs. All deletion tests use in-memory databases. H2 is the verified target; MySQL remains optional/unverified. The shaded JAR merges JDBC service descriptors. No external Gemini call runs.
-
-Offline: licensed Excel → validated participant/block/condition means → fold-local imputation/transforms/scaling → inner grouped candidate selection → outer grouped performance estimates → full-data refit and paired artifact/metadata. See [README](../README.md) and [validation report](../VALIDATION_REPORT.md).
+The schema lives in [schema.sql](../java-app/src/main/resources/schema.sql). Embedded H2 creates its own indexes for session start, feature window time and prediction lookup. MySQL requires separate provisioning. The desktop coordinator is [AppContext.java](../java-app/src/main/java/com/stressml/util/AppContext.java). The inference checks live in [server.py](../ml/api/server.py).

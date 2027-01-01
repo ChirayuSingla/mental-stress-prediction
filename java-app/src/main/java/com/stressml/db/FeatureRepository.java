@@ -54,17 +54,27 @@ public class FeatureRepository {
         }
     }
 
-    public void saveOrdinalSelfReport(long featureId, int sessionId, int value) throws SQLException {
-        try (Connection c = db.connection(); PreparedStatement ps = c.prepareStatement(
+    static void saveOrdinalSelfReport(Connection c, long featureId, int sessionId, int value) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
                 "UPDATE behavior_features SET stress_label=? WHERE feature_id=? AND session_id=?")) {
-            ps.setInt(1, value); ps.setLong(2, featureId); ps.setInt(3, sessionId); ps.executeUpdate();
+            ps.setInt(1, value);
+            ps.setLong(2, featureId);
+            ps.setInt(3, sessionId);
+            if (ps.executeUpdate() != 1) throw new SQLException("Window does not belong to session");
         }
     }
 
     public List<FeatureWindow> byUser(int userId) throws SQLException {
+        return byUser(userId, null);
+    }
+
+    public List<FeatureWindow> byUser(int userId, Boolean demo) throws SQLException {
         try (Connection c = db.connection(); PreparedStatement ps = c.prepareStatement(SELECT +
-                "WHERE session_id IN (SELECT session_id FROM sessions WHERE user_id=?) ORDER BY window_start")) {
-            ps.setInt(1, userId); return read(ps);
+                "WHERE session_id IN (SELECT session_id FROM sessions WHERE user_id=?" +
+                        (demo == null ? "" : " AND is_demo=?") + ") ORDER BY window_start, feature_id")) {
+            ps.setInt(1, userId);
+            if (demo != null) ps.setBoolean(2, demo);
+            return read(ps);
         }
     }
 

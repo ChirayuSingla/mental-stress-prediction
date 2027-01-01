@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 from contextlib import asynccontextmanager
 from typing import Dict, List, Optional
+import io
+import logging
 import joblib
 import numpy as np
 import pandas as pd
@@ -13,9 +15,9 @@ from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat
+from sklearn.dummy import DummyRegressor
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from preprocessing.features import SWELL_ALL, FEATURE_DISPLAY_NAMES
-from api.recommendation import RuleBasedRecommender, GeminiRephraser
+from preprocessing.features import DESKTOP_NO_DIST, FEATURE_DISPLAY_NAMES
 
 MODEL_DIR = Path(os.environ.get("MODEL_DIR", Path(__file__).resolve().parents[1] / "models"))
 _state: Dict = {}
@@ -26,16 +28,27 @@ def load_artifacts(directory):
     meta = json.loads((directory / "model_meta.json").read_text(encoding="utf-8"))
     cols = meta.get("feature_columns", [])
     if (meta.get("task") != "regression" or meta.get("data_mode") != "REAL_SWELL"
-            or meta.get("schema_version") != 3 or not cols
-            or len(set(cols)) != len(cols) or not set(cols).issubset(SWELL_ALL)):
+            or meta.get("schema_version") != 3 or not meta.get("model")):
         raise ValueError("Unsupported or inconsistent real SWELL regression metadata; retrain")
-    if hashlib.sha256(model_file.read_bytes()).hexdigest() != meta.get("model_sha256"):
+    artifact = model_file.read_bytes()
+    if hashlib.sha256(artifact).hexdigest() != meta.get("model_sha256"):
         raise ValueError("Model checksum differs from metadata; retrain")
-    model = joblib.load(model_file)
+    model = joblib.load(io.BytesIO(artifact))
     if model.n_features_in_ != len(cols):
         raise ValueError("Model feature count differs from metadata")
     if list(getattr(model, "feature_names_in_", [])) != cols:
         raise ValueError("Model feature order differs from metadata; retrain with named inputs")
+    if cols != DESKTOP_NO_DIST:
+        raise ValueError("Model features differ from the desktop measurement contract")
+    expected_kind = "reference_baseline" if isinstance(model.named_steps["reg"], DummyRegressor) else "behavioral_regression"
+    if expected_kind == "reference_baseline":
+        strategy = {"mean": "DummyMean", "median": "DummyMedian"}.get(model.named_steps["reg"].strategy)
+        if not strategy or strategy != meta["model"]:
+            raise ValueError("Reference label differs from the fitted strategy")
+    elif meta["model"].startswith("Dummy"):
+        raise ValueError("Unrecognized reference name")
+    if meta.get("prediction_kind") != expected_kind:
+        raise ValueError("Prediction kind differs from the fitted estimator; retrain")
     if not np.isfinite(model.predict(pd.DataFrame(np.zeros((1, len(cols))), columns=cols))).all():
         raise ValueError("Model produced a nonfinite validation prediction")
     return model, meta
@@ -49,11 +62,9 @@ async def lifespan(app):
         print(f"Loaded trained model: {meta['model']} (Task: regression)")
         print(f"Dataset mode: {meta['data_mode']}")
     except Exception as exc:
-        _state["load_error"] = str(exc)
-        print(f"Model unavailable: {exc}")
-    _state["recommender"] = RuleBasedRecommender()
-    # No unsolicited external transmission of aggregate scores.
-    _state["rephraser"] = GeminiRephraser(None)
+        # Leave detailed local paths and deserialization errors in server logs.
+        _state["load_error"] = type(exc).__name__
+        logging.getLogger(__name__).warning("Model unavailable: %s", exc)
     yield
     _state.clear()
 
@@ -165,20 +176,25 @@ def burnout_indicator(scores, durations, breaks):
 @app.post("/predict", response_model=PredictResponse)
 def predict(req: PredictRequest):
     if "model" not in _state:
-        raise HTTPException(503, detail="Real model unavailable; run SWELL preprocessing and training. " + _state.get("load_error", ""))
+        raise HTTPException(503, detail="Model unavailable. Check the local model directory and restart the service.")
     X, features, cols = _build_feature_vector(req)
     raw = float(_state["model"].predict(X)[0])
     if not np.isfinite(raw):
         raise HTTPException(500, detail="Model produced a nonfinite score")
     score = round(float(np.clip(raw, 0, 10)), 2)
-    history_label, history = burnout_indicator(req.recent_stress_scores, req.recent_session_durations_min, req.recent_break_counts)
-    kind = _state["meta"].get("prediction_kind", "behavioral_regression")
-    score_label = "Population reference (not individualized)" if kind == "reference_baseline" else "Estimated questionnaire score"
+    kind = _state["meta"]["prediction_kind"]
+    if kind == "reference_baseline":
+        history_label, history = "Population reference", 0.0
+        score_label = "Population reference (not individualized)"
+    else:
+        history_label, history = burnout_indicator(req.recent_stress_scores, req.recent_session_durations_min,
+                                                   req.recent_break_counts)
+        score_label = "Estimated questionnaire score"
     return PredictResponse(stress_label=f"{score_label}: {score:.1f} / 10",
                            stress_score=score, raw_stress_score=raw,
                            fatigue_score=fatigue_score(features), burnout_risk=history_label, burnout_score=history,
                            top_factors=_explain_regression(X, features, cols, raw),
-                           recommendations=["This is an exploratory questionnaire-score estimate. Take regular breaks and use your own assessment of how you feel."],
+                           recommendations=["Use your own assessment of how you feel when planning breaks."],
                            model_name=_state["meta"]["model"], data_mode="REAL_SWELL", demo_mode=req.demo_mode,
                            prediction_kind=kind,
                            explanation_method=("population training-target reference; no behavioral feature attribution"
